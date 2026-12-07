@@ -650,20 +650,41 @@ async def mybot_log_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def mybot_del_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
-    bid = int(query.data.split("_")[-1])
+    try:
+        bid = int(query.data.rsplit("_", 1)[-1])
+    except (TypeError, ValueError):
+        await query.edit_message_text("❌ Invalid bot ID.")
+        return
+
     b = await get_bot(bid)
     if not b:
+        await query.edit_message_text("❌ Bot already deleted or not found.")
         return
+
     admin = await is_admin(query.from_user.id)
     is_owner = int(b.get("user_id") or 0) == query.from_user.id
     if not admin and not is_owner:
+        await query.answer("❌ You cannot delete this bot.", show_alert=True)
         return
-    if not admin and not await user_has_active_plan(query.from_user.id):
-        await query.answer("⏳ Plan expired", show_alert=True)
+
+    # Deleting an owned bot must remain available even after the user's plan expires.
+    try:
+        await stop_bot_worker(bid)
+    except Exception as exc:
+        logger.warning("Could not stop bot %s before delete: %s", bid, exc)
+
+    try:
+        delete_bot_files(b)
+        await delete_bot_record(bid)
+    except Exception as exc:
+        logger.exception("Delete failed for bot %s", bid)
+        await query.edit_message_text(
+            f"❌ Bot #{bid} could not be deleted.\nError: <code>{html.escape(str(exc)[:300])}</code>",
+            parse_mode=ParseMode.HTML,
+        )
         return
-    delete_bot_files(bid, b.get("file_path"))
-    await delete_bot_record(bid)
-    await query.edit_message_text(f"🗑 Bot #{bid} deleted.")
+
+    await query.edit_message_text(f"🗑 Bot #{bid} deleted successfully.")
 
 
 # ====================== PLANS (USER) ======================
@@ -1239,14 +1260,41 @@ async def adm_bot_del_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
     if not await has_permission(query.from_user.id, "bots"):
+        await query.answer("❌ Permission denied", show_alert=True)
         return
-    bid = int(query.data.split("_")[-1])
+    try:
+        bid = int(query.data.rsplit("_", 1)[-1])
+    except (TypeError, ValueError):
+        await query.edit_message_text("❌ Invalid bot ID.")
+        return
+
     b = await get_bot(bid)
-    if b:
-        delete_bot_files(bid, b.get("file_path"))
-    await delete_bot_record(bid)
+    if not b:
+        await query.edit_message_text(
+            "❌ Bot already deleted or not found.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙", callback_data="adm_all_bots")]]),
+        )
+        return
+
+    try:
+        await stop_bot_worker(bid)
+    except Exception as exc:
+        logger.warning("Could not stop bot %s before admin delete: %s", bid, exc)
+
+    try:
+        delete_bot_files(b)
+        await delete_bot_record(bid)
+    except Exception as exc:
+        logger.exception("Admin delete failed for bot %s", bid)
+        await query.edit_message_text(
+            f"❌ Bot #{bid} could not be deleted.\nError: <code>{html.escape(str(exc)[:300])}</code>",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙", callback_data="adm_all_bots")]]),
+        )
+        return
+
     await query.edit_message_text(
-        f"🗑 Bot #{bid} deleted.",
+        f"🗑 Bot #{bid} deleted successfully.",
         reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙", callback_data="adm_all_bots")]]),
     )
 
